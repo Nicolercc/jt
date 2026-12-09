@@ -97,6 +97,21 @@ def _real_names() -> list[str]:
     return [r[0].lower() for r in rows if r[0] and len(r[0]) >= 4]
 
 
+def _leaked_names(names: list[str], text: str) -> list[str]:
+    """Names that appear in text as whole words, so a short company name
+    doesn't match inside an ordinary word like "isolation"."""
+    import re
+    return [n for n in names if re.search(rf"(?<![a-z0-9]){re.escape(n)}(?![a-z0-9])", text)]
+
+
+def test_name_check_matches_whole_words_only():
+    """A short company name must not match inside an ordinary word."""
+    assert _leaked_names(["acme"], "an acmeology isolation test") == []
+    assert _leaked_names(["acme"], "applied to acme today") == ["acme"]
+    assert _leaked_names(["acme"], "acme-labs") == ["acme"]
+    assert _leaked_names(["data analyst"], "a data analyst role") == ["data analyst"]
+
+
 def test_repo_contains_no_real_names():
     """The repository is public. Real cases must be anonymized before they land
     in any tracked file, including this test."""
@@ -104,5 +119,5 @@ def test_repo_contains_no_real_names():
     root = Path(__file__).resolve().parents[1]
     files = subprocess.run(["git", "-C", str(root), "ls-files"], capture_output=True, text=True).stdout.split()
     text = "\n".join((root / f).read_text(errors="ignore").lower() for f in files if (root / f).is_file())
-    leaked = [n for n in _real_names() if n in text]
+    leaked = _leaked_names(_real_names(), text)
     assert leaked == [], f"{len(leaked)} real name(s) in tracked files"
