@@ -46,12 +46,12 @@ def test_bulk_adds_valid_lines_and_explains_every_skip(conn, capsys, monkeypatch
             "Globex | Coordinator | OPS\n"
             "\n"
             "Missing lane | Role\n"
-            "Bad | Role | design\n"
+            "Bad | Role | not a lane\n"
             " | Role | swe\n"
             "Acme | Engineer | swe\n")
     out = run(["bulk"], capsys, stdin=text, monkeypatch=monkeypatch)
     assert "added 2, skipped 4" in out
-    assert "need 'Company | Role | lane'" in out and "bad lane 'design'" in out and "empty company" in out
+    assert "need 'Company | Role | lane'" in out and "bad lane 'not a lane'" in out and "empty company" in out
     rows = conn.execute("SELECT company, lane, url FROM applications ORDER BY id").fetchall()
     assert [tuple(r) for r in rows] == [("Acme", "swe", "https://acme.example/job"), ("Globex", "ops", None)]
 

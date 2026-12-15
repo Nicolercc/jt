@@ -347,7 +347,7 @@ def test_new_application_choice_asks_for_the_lane(plugin, monkeypatch):
              review={"pending": 1, "oldest_days": 0, "top": None, "items": [it]})
     lines = plugin.render(s, None, NOW)
     assert any(x.startswith("--Add Harbor Bank · Associate II as a new application") for x in lines)
-    ops = next(x for x in lines if x.startswith("----Ops"))
+    ops = next(x for x in lines if x.startswith("----ops"))
     assert 'param1=add-app param2="21" param3="ops"' in ops
     calls = []
     class R:
@@ -403,12 +403,14 @@ def test_record_button_sends_the_expected_stage(plugin, monkeypatch):
 def test_new_applications_section_with_add_and_not_mine(plugin, monkeypatch):
     s = snap(badge={"due": 0, "reviews": 0, "candidates": 1},
              candidates=[{"candidate_id": 5, "company": "Figma", "role": "Product Designer",
-                          "applied_on": "2026-11-14", "can_add": True}])
+                          "applied_on": "2026-11-14", "can_add": True}],
+             lanes=["design", "comms"])
     lines = plugin.render(s, None, NOW)
     assert lines[0] == "jt · 1?"
+    assert [x.split(" |")[0] for x in lines if x.startswith("----")] == ["----design", "----comms"]
     text = "\n".join(lines)
     assert "New applications found (1)" in text and "Figma · Product Designer" in text
-    comms = next(x for x in lines if x.startswith("----Comms"))
+    comms = next(x for x in lines if x.startswith("----comms"))
     assert 'param1=accept-candidate param2="5" param3="comms"' in comms
     assert any(x.startswith("--Not mine") and 'param1=reject-candidate param2="5"' in x for x in lines)
     calls = []
@@ -461,3 +463,11 @@ def test_older_snapshot_without_alert_health_renders(plugin):
     lines = plugin.render(snap(), None, NOW)
     assert not lines[0].endswith("⚠")
     assert not any("Alerts aren't reaching you" in x for x in lines)
+
+
+def test_new_applications_offer_a_general_lane_before_any_exist(plugin):
+    s = snap(badge={"due": 0, "reviews": 0, "candidates": 1},
+             candidates=[{"candidate_id": 5, "company": "Globex", "role": "Designer",
+                          "applied_on": "2026-11-14", "can_add": True}])
+    lines = plugin.render(s, None, NOW)
+    assert [x.split(" |")[0] for x in lines if x.startswith("----")] == ["----general"]

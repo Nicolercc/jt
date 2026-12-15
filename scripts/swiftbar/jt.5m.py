@@ -238,7 +238,7 @@ def render(snap: dict | None, error: str | None, now: datetime | None = None) ->
                     if c.get("new_app"):
                         lines.append(f"--{clean(c['label'], 70)}")
                         for lane in c.get("lanes") or []:
-                            lines.append(f"----{LANE_NAMES.get(lane, lane)} | "
+                            lines.append(f"----{clean(lane, 24)} | "
                                          + action("add-app", str(it["review_id"]), lane))
                         continue
                     stage = [c["stage"]] if c.get("stage") else []
@@ -263,8 +263,8 @@ def render(snap: dict | None, error: str | None, now: datetime | None = None) ->
                 cid = str(c["candidate_id"])
                 if c.get("can_add"):
                     lines.append("--Add as an application")
-                    for lane, name in LANE_NAMES.items():
-                        lines.append(f"----{name} | " + action("accept-candidate", cid, lane))
+                    for lane in snap.get("lanes") or ["general"]:
+                        lines.append(f"----{clean(lane, 24)} | " + action("accept-candidate", cid, lane))
                 else:
                     lines.append("--Missing company or role: add it with jt candidates | color=gray")
                 lines.append("--Not mine | " + action("reject-candidate", cid))
@@ -311,7 +311,6 @@ def render(snap: dict | None, error: str | None, now: datetime | None = None) ->
 FAILURE_TTL_MINUTES = 15
 RETRYABLE_CLICKS = {"done", "snooze", "remind", "dismiss-suggestion"}
 MAX_REVIEW_ITEMS = 8
-LANE_NAMES = {"swe": "Software (swe)", "ops": "Ops", "comms": "Comms"}
 
 
 def _recent(ts: str | None, now: datetime, minutes: int) -> bool:

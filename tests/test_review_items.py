@@ -122,7 +122,7 @@ def test_unknown_company_offers_add_as_new_application(conn):
     assert it["summary"] == ("Looks like an interview or screen invite from Harbor Bank, "
                              "but you have no application at Harbor Bank.")
     assert it["choices"] == [{"label": "Add Harbor Bank · Associate II as a new application",
-                              "new_app": True, "lanes": ["swe", "ops", "comms"]}]
+                              "new_app": True, "lanes": ["ops"]}]   # lanes already in use
 
 
 def test_no_new_app_choice_without_a_role_or_for_an_illegal_first_stage(conn):

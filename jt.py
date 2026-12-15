@@ -49,6 +49,7 @@ Usage:
     jt stale
     jt log 3 screen --on 2026-08-19
     jt show 3
+    jt lanes --focus swe
     jt export --lane swe --out applications.csv
     jt backup ~/jobtrack-backups
 """
@@ -103,13 +104,45 @@ def evidence_in_body(evidence: str, body: str | None) -> bool:
     needle = normalize_for_match(evidence)
     return bool(needle) and needle in normalize_for_match(body or "")
 
-SCHEMA_VERSION = 8   # v7: actions.source_gmail_msg_id; v8: suggestion_dismissals
+SCHEMA_VERSION = 9   # v7: actions.source_gmail_msg_id; v8: suggestion_dismissals; v9: free-form lanes
 
 # --------------------------------------------------------------------------
 # Domain vocabulary. You own this. Changing it is a schema-level decision.
 # --------------------------------------------------------------------------
 
-LANES = ("swe", "ops", "comms")
+# Lanes are the user's own short tags ("swe", "design", "pm"...): lowercase
+# letters, digits and dashes, up to 24 characters. The database enforces the
+# same shape. Focus lanes (`jt lanes --focus`) rank higher; they live in
+# sync_state so every surface (CLI, panel, notifications) agrees.
+LANE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
+DEFAULT_LANE = "general"
+APP_LANE_CHECK = ("CHECK (length(lane) BETWEEN 1 AND 24 AND substr(lane, 1, 1) <> '-' "
+                  "AND lane NOT GLOB '*[^a-z0-9-]*')")
+CANDIDATE_LANE_CHECK = ("CHECK (lane IS NULL OR (length(lane) BETWEEN 1 AND 24 "
+                        "AND substr(lane, 1, 1) <> '-' AND lane NOT GLOB '*[^a-z0-9-]*'))")
+LANE_HELP = "a short tag you choose: letters, digits and dashes, up to 24 (e.g. swe, design, pm)"
+
+
+def clean_lane(raw: str | None) -> str:
+    """Normalize a lane tag or raise ValueError explaining the rule."""
+    lane = (raw or "").strip().lower()
+    if not LANE_RE.fullmatch(lane):
+        raise ValueError(f"lane must be {LANE_HELP}; got {raw!r}")
+    return lane
+
+
+def lane_arg(raw: str) -> str:
+    try:
+        return clean_lane(raw)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def require_lane(raw: str | None) -> str:
+    try:
+        return clean_lane(raw)
+    except ValueError as e:
+        sys.exit(f"error: {e}")
 
 # Stage events advance the pipeline. Higher rank = further along.
 STAGE_RANK = {
@@ -145,9 +178,9 @@ CLOSE_CHOICES = (("ghosted", "Mark as no response"), ("withdrawn", "I withdrew")
 
 # Scoring weights for `jt priority`. Tune these without reading the scorer.
 WEIGHTS = {
-    # Software roles get the stronger default push.
-    "swe_base": 2.0,
-    # Ops/comms roles still matter, just with a lower base.
+    # Lanes you marked as focus (`jt lanes --focus`) get the stronger push.
+    "focus_base": 2.0,
+    # Every other lane still matters, just with a lower base.
     "other_base": 1.0,
     # A real contact is a warm channel and deserves action.
     "contact": 3.0,
@@ -224,7 +257,7 @@ CREATE TABLE IF NOT EXISTS applications (
     id            INTEGER PRIMARY KEY,
     company       TEXT NOT NULL,
     role          TEXT NOT NULL,
-    lane          TEXT NOT NULL CHECK (lane IN ('swe','ops','comms')),
+    lane          TEXT NOT NULL __APP_LANE_CHECK__,
     applied_on    DATE NOT NULL,
     source        TEXT,
     contact_email TEXT,
@@ -295,7 +328,7 @@ CREATE TABLE IF NOT EXISTS application_candidates (
     source_ref    TEXT UNIQUE,
     company       TEXT,
     role          TEXT,
-    lane          TEXT CHECK (lane IS NULL OR lane IN ('swe','ops','comms')),
+    lane          TEXT __CANDIDATE_LANE_CHECK__,
     applied_on    DATE,
     contact_email TEXT,
     url           TEXT,
@@ -317,6 +350,8 @@ CREATE TABLE IF NOT EXISTS sync_state (
     value TEXT
 );
 """
+SCHEMA = (SCHEMA.replace("__APP_LANE_CHECK__", APP_LANE_CHECK)
+          .replace("__CANDIDATE_LANE_CHECK__", CANDIDATE_LANE_CHECK))
 
 
 # --------------------------------------------------------------------------
@@ -466,6 +501,7 @@ def connect() -> sqlite3.Connection:
     if _is_legacy(conn):
         _migrate_v1_to_v2(conn)
     _repair_candidates_table(conn)
+    _migrate_free_lanes(conn)
     conn.executescript(SCHEMA)
     _ensure_review_columns(conn)
     _migrate_email_actions(conn)
@@ -493,6 +529,76 @@ def _migrate_email_actions(conn) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS actions_by_email "
             "ON actions (source_gmail_msg_id) WHERE source_gmail_msg_id IS NOT NULL"
         )
+
+
+_OLD_LANE_CHECKS = {
+    "applications": "CHECK (lane IN ('swe','ops','comms'))",
+    "application_candidates": "CHECK (lane IS NULL OR lane IN ('swe','ops','comms'))",
+}
+
+
+def _migrate_free_lanes(conn) -> None:
+    """Schema v9: lanes become the user's own tags. SQLite can't alter a CHECK,
+    so `applications` and `application_candidates` are rebuilt with the new
+    rule (create copy, move rows, drop, rename, restore indexes and triggers).
+    Ids and rows are kept. A database that used 'swe' keeps it as a focus lane,
+    so its priority ranking doesn't change. Runs once: afterwards neither table
+    carries the old CHECK."""
+    new = {"applications": APP_LANE_CHECK, "application_candidates": CANDIDATE_LANE_CHECK}
+    todo = []
+    for table, old in _OLD_LANE_CHECKS.items():
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                           (table,)).fetchone()
+        if row and old in row[0]:
+            todo.append((table, row[0]))
+    if not todo:
+        return
+    conn.commit()
+    # Renaming the copy back must not rewrite or re-validate other tables'
+    # triggers, which name `applications` while it is briefly absent.
+    conn.execute("PRAGMA legacy_alter_table = ON")
+    try:
+        with write_txn(conn):
+            for table, sql in todo:
+                extras = [r[0] for r in conn.execute(
+                    """SELECT sql FROM sqlite_master WHERE tbl_name = ?
+                       AND type IN ('index', 'trigger') AND sql IS NOT NULL""", (table,))]
+                copy_sql = re.sub(rf'^CREATE TABLE (IF NOT EXISTS )?"?{table}"?',
+                                  f"CREATE TABLE {table}_v9",
+                                  sql.replace(_OLD_LANE_CHECKS[table], new[table]))
+                cols = ", ".join(f'"{r[1]}"' for r in conn.execute(f'PRAGMA table_info("{table}")'))
+                conn.execute(copy_sql)
+                conn.execute(f"INSERT INTO {table}_v9 ({cols}) SELECT {cols} FROM {table}")
+                conn.execute(f"DROP TABLE {table}")
+                conn.execute(f"ALTER TABLE {table}_v9 RENAME TO {table}")
+                for extra in extras:
+                    conn.execute(extra)
+            if any(t == "applications" for t, _ in todo) and conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'").fetchone():
+                conn.execute("""INSERT OR IGNORE INTO sync_state (key, value)
+                                SELECT 'focus_lanes', 'swe'
+                                WHERE EXISTS (SELECT 1 FROM applications WHERE lane = 'swe')""")
+            broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if broken:
+                raise sqlite3.DatabaseError(f"lane migration broke {len(broken)} foreign key(s); rolled back")
+    finally:
+        conn.execute("PRAGMA legacy_alter_table = OFF")
+    print("upgraded the database: lanes are now any short tag (schema v9)", file=sys.stderr)
+
+
+def focus_lanes(conn) -> set[str]:
+    row = conn.execute("SELECT value FROM sync_state WHERE key = 'focus_lanes'").fetchone()
+    return {x for x in (row["value"] if row else "").split(",") if x}
+
+
+def lanes_in_use(conn) -> list[str]:
+    return [r["lane"] for r in conn.execute(
+        "SELECT lane, COUNT(*) AS n FROM applications GROUP BY lane ORDER BY n DESC, lane")]
+
+
+def lane_choices(conn) -> list[str]:
+    """Lanes to offer when adding an application from a menu."""
+    return lanes_in_use(conn) or [DEFAULT_LANE]
 
 
 def _repair_candidates_table(conn) -> None:
@@ -653,10 +759,11 @@ def action_for(d: dict) -> str:
     return "wait"
 
 
-def priority_terms(app_row, d: dict) -> list[tuple[str, float]]:
+def priority_terms(app_row, d: dict, focus: set[str] | frozenset[str] = frozenset()
+                   ) -> list[tuple[str, float]]:
     max_rank = max(STAGE_RANK.values())
     terms = [
-        ("base", WEIGHTS["swe_base"] if app_row["lane"] == "swe" else WEIGHTS["other_base"]),
+        ("base", WEIGHTS["focus_base"] if app_row["lane"] in focus else WEIGHTS["other_base"]),
         ("contact", WEIGHTS["contact"] if app_row["contact_email"] else 0.0),
         ("had_response", WEIGHTS["had_response"] if d["had_response"] else 0.0),
         ("stage_progress", WEIGHTS["stage_progress"] * (d["stage_rank"] / max_rank)),
@@ -671,8 +778,8 @@ def priority_terms(app_row, d: dict) -> list[tuple[str, float]]:
     return terms
 
 
-def priority_score(app_row, d: dict) -> float:
-    return sum(v for _, v in priority_terms(app_row, d))
+def priority_score(app_row, d: dict, focus: set[str] | frozenset[str] = frozenset()) -> float:
+    return sum(v for _, v in priority_terms(app_row, d, focus))
 
 
 def pending_reviews(conn) -> int:
@@ -970,11 +1077,12 @@ def today_entries(conn, today: date, now: datetime, tz: ZoneInfo) -> dict:
         "SELECT application_id, kind FROM suggestion_dismissals WHERE until_day > ?",
         (today.isoformat(),))))
     suggestions = []
+    focus = focus_lanes(conn)
     for i in open_apps - covered:
         kind = action_for(states[i])
         if kind in {"FOLLOW UP", "CLOSE OUT"} and (i, kind) not in dismissed:
             suggestions.append({"app": apps[i], "kind": kind, "state": states[i],
-                                "score": priority_score(apps[i], states[i])})
+                                "score": priority_score(apps[i], states[i], focus)})
     suggestions.sort(key=lambda x: (-x["score"], x["app"]["id"]))
     return {"actions": actions, "suggestions": suggestions}
 
@@ -1114,6 +1222,7 @@ def today_snapshot(conn, today: date, now: datetime, tz: ZoneInfo) -> dict:
         "recorded": recorded,
         "version": {k: v for k, v in version_info().items() if k != "dirty"},
         "candidates": candidates,
+        "lanes": lanes_in_use(conn),
         "review": {"pending": stats["total"], "oldest_days": stats["oldest_age_days"],
                    "top": {"review_id": top["id"], "reason": top["reason"]} if top else None,
                    "items": review_items(conn)},
@@ -1157,11 +1266,9 @@ def _application_fields(a) -> tuple[str, str, str, str, str | None, str | None, 
     day = parse_day(getattr(a, "on", None))
     company = a.company.strip()
     role = a.role.strip()
-    lane = a.lane
     if not company or not role:
         sys.exit("error: company and role must be non-empty")
-    if lane not in LANES:
-        sys.exit(f"error: lane must be one of: {', '.join(LANES)}")
+    lane = require_lane(a.lane)
     return (
         company,
         role,
@@ -1227,7 +1334,9 @@ def cmd_bulk(conn, a):
             print(f"  skip (empty company/role): {line}")
             skipped += 1
             continue
-        if lane not in LANES:
+        try:
+            lane = clean_lane(lane)
+        except ValueError:
             print(f"  skip (bad lane {lane!r}): {line}")
             skipped += 1
             continue
@@ -1426,13 +1535,14 @@ def cmd_today(conn, a):
 
 def cmd_priority(conn, a):
     today = date.fromisoformat(a.today) if a.today else None
+    focus = focus_lanes(conn)
     if a.explain:
         app = conn.execute("SELECT * FROM applications WHERE id = ?", (a.explain,)).fetchone()
         if not app:
             sys.exit(f"error: no application #{a.explain}")
         d = derive(conn, app, today)
-        rows = [[name, f"{value:.2f}"] for name, value in priority_terms(app, d)]
-        rows.append(["TOTAL", f"{priority_score(app, d):.2f}"])
+        rows = [[name, f"{value:.2f}"] for name, value in priority_terms(app, d, focus)]
+        rows.append(["TOTAL", f"{priority_score(app, d, focus):.2f}"])
         print(f"\n  #{app['id']}  {app['company']} - {app['role']}  ({d['status']})")
         print(table(["TERM", "POINTS"], rows))
         print(f"\n  action: {action_for(d)}\n")
@@ -1443,7 +1553,7 @@ def cmd_priority(conn, a):
         d = derive(conn, app, today)
         if d["is_terminal"]:
             continue
-        ranked.append((priority_score(app, d), app, d))
+        ranked.append((priority_score(app, d, focus), app, d))
     ranked.sort(key=lambda r: r[0], reverse=True)
     out = [[app["id"], f"{score:.2f}", app["company"][:26], app["role"][:32],
             d["status"], action_for(d)] for score, app, d in ranked[:10]]
@@ -1682,8 +1792,8 @@ def insert_application_candidate(
     notes = _clean_optional(notes)
     if applied_on:
         applied_on = parse_day(applied_on)
-    if lane and lane not in LANES:
-        sys.exit(f"error: lane must be one of: {', '.join(LANES)}")
+    if lane:
+        lane = require_lane(lane)
 
     def _insert():
         return conn.execute(
@@ -1885,8 +1995,7 @@ def cmd_review_item(conn, a):
             new_role = str(proposal.get("role_hint") or "").strip()
             if not new_company or not new_role:
                 sys.exit("error: this email doesn't name both a company and a role; use jt add")
-            if a.lane not in LANES:
-                sys.exit(f"error: --lane must be one of {', '.join(LANES)}")
+            a.lane = require_lane(a.lane)
             day = parse_day(proposal.get("occurred_on"))
             cur = conn.execute(
                 """INSERT INTO applications (company, role, lane, applied_on, source, notes)
@@ -2048,7 +2157,7 @@ def review_items(conn, limit: int = 10) -> list[dict]:
             if (not has_app and role_hint
                     and (kind == "request" or is_legal("applied", kind)[0])):
                 choices.append({"label": f"Add {company} · {role_hint} as a new application",
-                                "new_app": True, "lanes": list(LANES)})
+                                "new_app": True, "lanes": lane_choices(conn)})
         out.append({
             "review_id": r["id"],
             "received_on": r["received_on"],
@@ -2190,6 +2299,29 @@ def cmd_ignored(conn, a):
     print("\n  Not job-related, so kept out of Review. Undo with: jt ignored restore <#>")
 
 
+def cmd_lanes(conn, a):
+    if a.focus is not None:
+        try:
+            chosen = sorted({clean_lane(x) for x in a.focus.split(",") if x.strip()})
+        except ValueError as e:
+            sys.exit(f"error: {e}")
+        with write_txn(conn):
+            conn.execute("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('focus_lanes', ?)",
+                         (",".join(chosen),))
+        print("focus lanes: " + (", ".join(chosen) or "none (every lane ranks the same)"))
+        return
+    focus = focus_lanes(conn)
+    counts = conn.execute("SELECT lane, COUNT(*) AS n FROM applications "
+                          "GROUP BY lane ORDER BY n DESC, lane").fetchall()
+    if not counts:
+        print("no applications yet; tag one with any short lane, e.g. --lane swe")
+        return
+    print()
+    print(table(["LANE", "APPS", "FOCUS"],
+                [[r["lane"], r["n"], "yes" if r["lane"] in focus else ""] for r in counts]))
+    print("\n  jt lanes --focus a,b   ranks those lanes higher; --focus \"\" clears\n")
+
+
 def cmd_where(conn, a):
     print(db_path())
 
@@ -2206,7 +2338,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("add", help="log one application")
     s.add_argument("company"); s.add_argument("role")
-    s.add_argument("--lane", required=True, choices=LANES)
+    s.add_argument("--lane", required=True, type=lane_arg, help=LANE_HELP)
     s.add_argument("--on"); s.add_argument("--source")
     s.add_argument("--contact"); s.add_argument("--url"); s.add_argument("--notes")
     s.set_defaults(fn=cmd_add)
@@ -2215,7 +2347,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--on"); s.set_defaults(fn=cmd_bulk)
 
     s = sub.add_parser("list", help="show open applications")
-    s.add_argument("--lane", choices=LANES); s.add_argument("--status")
+    s.add_argument("--lane", type=lane_arg); s.add_argument("--status")
     s.add_argument("--all", action="store_true"); s.set_defaults(fn=cmd_list)
 
     s = sub.add_parser("stale", help="what needs action today")
@@ -2242,7 +2374,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("id", type=int); s.set_defaults(fn=cmd_rm)
 
     s = sub.add_parser("export", help="CSV out (optionally one --lane)")
-    s.add_argument("--lane", choices=LANES); s.add_argument("--out")
+    s.add_argument("--lane", type=lane_arg); s.add_argument("--out")
     s.set_defaults(fn=cmd_export)
 
     s = sub.add_parser("backup", help="snapshot db + csv to a directory")
@@ -2260,7 +2392,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--source-ref")
     s.add_argument("--company")
     s.add_argument("--role")
-    s.add_argument("--lane", choices=LANES)
+    s.add_argument("--lane", type=lane_arg)
     s.add_argument("--on")
     s.add_argument("--contact")
     s.add_argument("--url")
@@ -2275,7 +2407,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("candidate_id", type=int)
     c.add_argument("company", nargs="?")
     c.add_argument("role", nargs="?")
-    c.add_argument("--lane", choices=LANES)
+    c.add_argument("--lane", type=lane_arg)
     c.add_argument("--on")
     c.add_argument("--source")
     c.add_argument("--contact")
@@ -2338,7 +2470,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("review", help="pending classifier proposals (Phase 3)")
     s.add_argument("review_cmd", nargs="?", choices=["stale", "show", "approve", "dismiss", "add-app"])
-    s.add_argument("--lane", choices=LANES, help="add-app: lane for the new application")
+    s.add_argument("--lane", type=lane_arg, help="add-app: lane for the new application")
     s.add_argument("queue_id", nargs="?", type=int)
     s.add_argument("--app-id", type=int)
     s.add_argument("--expected-stage", help="approve only if the application is still at this stage")
@@ -2371,6 +2503,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("ignored_cmd", nargs="?", choices=["restore"])
     s.add_argument("review_id", nargs="?", type=int)
     s.set_defaults(fn=cmd_ignored)
+
+    s = sub.add_parser("lanes", help="lanes in use; --focus picks the ones that rank higher")
+    s.add_argument("--focus", metavar="LANE[,LANE]", help="comma-separated lanes; \"\" clears")
+    s.set_defaults(fn=cmd_lanes)
 
     s = sub.add_parser("where", help="print database path")
     s.set_defaults(fn=cmd_where)

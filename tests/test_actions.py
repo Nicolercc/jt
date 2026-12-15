@@ -305,5 +305,5 @@ def test_v6_database_upgrades_to_v8_with_both_changes(tmp_path, monkeypatch):
     cols = {r["name"] for r in c.execute("PRAGMA table_info(actions)")}
     assert "source_gmail_msg_id" in cols
     assert c.execute("SELECT 1 FROM sqlite_master WHERE name = 'suggestion_dismissals'").fetchone()
-    assert c.execute("SELECT value FROM sync_state WHERE key = 'schema_version'").fetchone()[0] == "8"
+    assert c.execute("SELECT value FROM sync_state WHERE key = 'schema_version'").fetchone()[0] == str(jt.SCHEMA_VERSION)
     c.close()
