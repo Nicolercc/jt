@@ -49,7 +49,7 @@ Usage:
     jt stale
     jt log 3 screen --on 2026-08-19
     jt show 3
-    jt export --lane swe --out pursuit.csv
+    jt export --lane swe --out applications.csv
     jt backup ~/jobtrack-backups
 """
 
@@ -2241,7 +2241,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("rm", help="delete an application (only if it has no events)")
     s.add_argument("id", type=int); s.set_defaults(fn=cmd_rm)
 
-    s = sub.add_parser("export", help="CSV out (Pursuit: --lane swe)")
+    s = sub.add_parser("export", help="CSV out (optionally one --lane)")
     s.add_argument("--lane", choices=LANES); s.add_argument("--out")
     s.set_defaults(fn=cmd_export)
 

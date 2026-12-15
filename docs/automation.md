@@ -21,14 +21,23 @@ without making the hourly job look crashed.
   see "Alerting" below.
 - `scripts/install-launchd.sh` -- renders the templates below for this
   machine and optionally loads them
-- `launchd/dev.nicole.jt.sync.plist.template`
-- `launchd/dev.nicole.jt.daily-stale.plist.template`
+- `launchd/jt.sync.plist.template`
+- `launchd/jt.daily-stale.plist.template`
+
+Jobs are installed as `<prefix>.sync` and `<prefix>.daily-stale`. The prefix
+comes from `JT_LAUNCHD_PREFIX` and defaults to `local.jt`, so the default
+labels are `local.jt.sync` and `local.jt.daily-stale`. To use your own, e.g.
+`JT_LAUNCHD_PREFIX=com.yourname.jt scripts/install-launchd.sh --load`. The
+installer refuses to add a second set of jobs for the same checkout under a
+different prefix (every sync would run twice), and `scripts/deploy.sh` finds
+the installed job by the script it runs, so any prefix deploys without extra
+settings. The examples below use the default prefix.
 
 The two `scripts/*.sh` wrappers derive their own repo location from
 `BASH_SOURCE` -- they work from any clone path without edits. The `.plist`
 files are the one place that can't self-derive its path (launchd plists are
 static XML, no shell expansion), which is why those ship as `.template`
-files with `__REPO_DIR__` / `__JOBTRACK_HOME__` placeholders instead of
+files with `__REPO_DIR__` / `__JOBTRACK_HOME__` / `__LABEL_PREFIX__` placeholders instead of
 literal `.plist` files. `install-launchd.sh` fills those in and writes the
 result to `~/Library/LaunchAgents/`, which is machine-local and not tracked.
 
@@ -154,7 +163,7 @@ set -a; . ~/.jobtrack/jt.env; set +a
 GOOGLE_OAUTH_TIMEOUT_SECONDS=900 .venv/bin/python sync.py
 
 # 3. classify what just came in now instead of waiting for the next hour
-launchctl kickstart gui/$(id -u)/dev.nicole.jt.sync
+launchctl kickstart gui/$(id -u)/local.jt.sync
 ```
 
 In the browser:
@@ -225,7 +234,7 @@ hard crash.
 
 Two layers, deliberately not the same thing:
 
-- **`jt-automation.sh` (hourly, via `dev.nicole.jt.sync`)**: no
+- **`jt-automation.sh` (hourly, via `local.jt.sync`)**: no
   notifications. A classify crash makes this run exit non-zero on its own
   (the classify step's own exit status, preserved verbatim) -- that
   failure is visible within the hour via `jt-automation.log` or `launchctl
@@ -294,23 +303,23 @@ scripts/install-launchd.sh --load
 scripts/install-launchd.sh --load
 
 # kick a job manually
-launchctl kickstart -k gui/$(id -u)/dev.nicole.jt.sync
-launchctl kickstart -k gui/$(id -u)/dev.nicole.jt.daily-stale
+launchctl kickstart -k gui/$(id -u)/local.jt.sync
+launchctl kickstart -k gui/$(id -u)/local.jt.daily-stale
 
 # unload
-launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.nicole.jt.sync.plist
-launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/dev.nicole.jt.daily-stale.plist
+launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/local.jt.sync.plist
+launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/local.jt.daily-stale.plist
 ```
 
 ## Schedule
 
-- `dev.nicole.jt.sync` runs hourly and at load. Each run executes sync,
+- `local.jt.sync` runs hourly and at load. Each run executes sync,
   classify, review-health checks, and then the stale summary. If classify
   exits non-zero, the wrapper preserves that exact exit status. If
   `jt review stale --no-fail` finds alerts, the wrapper logs them and
   leaves the daily notification job to page once with human-readable
   wording.
-- `dev.nicole.jt.daily-stale` runs daily at 8:30 AM.
+- `local.jt.daily-stale` runs daily at 8:30 AM.
 
 Both scripts write failures to `$JT_LOG_DIR` (default `~/.jobtrack/logs`).
 `sync.py` and `classify.py` also write JSON-lines run records to

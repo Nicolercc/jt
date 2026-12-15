@@ -58,9 +58,25 @@ def fake_prod(tmp_path):
     return prod
 
 
-def deploy(prod, *args, home=None):
-    env = {**os.environ, "JT_DEPLOY_REPO": str(prod), "JT_PYTHON": "/usr/bin/false",
+def install_job(home, prod, label):
+    """Stand-in for an installed hourly job that runs this checkout's automation."""
+    d = home / "Library/LaunchAgents"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{label}.plist").write_text(
+        f"<plist><dict><key>Label</key><string>{label}</string>"
+        f"<key>ProgramArguments</key><array><string>{prod}/scripts/jt-automation.sh</string>"
+        "</array></dict></plist>\n")
+
+
+def deploy(prod, *args, home=None, label=None):
+    if home is None:
+        home = prod.parent / "home"
+        install_job(home, prod, "local.jt.sync")
+    env = {**os.environ, "HOME": str(home), "JT_DEPLOY_REPO": str(prod), "JT_PYTHON": "/usr/bin/false",
            "JT_BACKUP_DIR": str(prod.parent / "backups"), "JT_LAUNCHCTL": "/usr/bin/true"}
+    env.pop("JT_LAUNCHD_LABEL", None)
+    if label is not None:
+        env["JT_LAUNCHD_LABEL"] = label
     return subprocess.run(["bash", str(DEPLOY), *args], capture_output=True, text=True, env=env)
 
 
@@ -94,3 +110,36 @@ def test_deploy_stops_if_the_backup_fails(fake_prod):
     log = subprocess.run(["git", "-C", str(fake_prod), "log", "--oneline", "-1"],
                          capture_output=True, text=True).stdout
     assert "v1" in log
+
+
+def test_deploy_finds_the_installed_job_whatever_it_is_named(fake_prod, tmp_path):
+    """Jobs installed under an older or custom name keep deploying, with no setting."""
+    home = tmp_path / "h"
+    install_job(home, fake_prod, "com.example.legacy.jt.sync")
+    install_job(home, tmp_path / "some-other-clone", "local.jt.sync")   # not this checkout
+    r = deploy(fake_prod, "--dry-run", home=home)
+    assert r.returncode == 0, r.stderr
+    assert "com.example.legacy.jt.sync" in r.stdout
+
+
+def test_deploy_stops_when_no_job_runs_this_checkout(fake_prod, tmp_path):
+    home = tmp_path / "empty"
+    home.mkdir()
+    r = deploy(fake_prod, "--dry-run", home=home)
+    assert r.returncode != 0 and "install-launchd.sh" in r.stderr
+
+
+def test_deploy_stops_when_two_jobs_run_this_checkout(fake_prod, tmp_path):
+    home = tmp_path / "h"
+    install_job(home, fake_prod, "a.jt.sync")
+    install_job(home, fake_prod, "b.jt.sync")
+    r = deploy(fake_prod, "--dry-run", home=home)
+    assert r.returncode != 0 and "JT_LAUNCHD_LABEL" in r.stderr
+
+
+def test_an_explicit_label_wins(fake_prod, tmp_path):
+    home = tmp_path / "empty"
+    home.mkdir()
+    r = deploy(fake_prod, "--dry-run", home=home, label="my.chosen.label")
+    assert r.returncode == 0, r.stderr
+    assert "my.chosen.label" in r.stdout
