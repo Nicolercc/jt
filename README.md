@@ -4,7 +4,12 @@
 
 ## Quick start: the manual tracker (about 2 minutes, no accounts)
 
-Requires Python 3.11+ and git. This uses a throwaway database and fictional data:
+Requires Python 3.11+ and git. Check with `python3 --version` first. On a stock
+Mac, `python3` is Apple's 3.9, and the install step fails with "requires a
+different Python". Install a newer one (`brew install python@3.12`) and use
+`python3.12` in the second line below.
+
+This uses a throwaway database and fictional data:
 
 ```bash
 git clone https://github.com/Nicolercc/jt.git && cd jt
