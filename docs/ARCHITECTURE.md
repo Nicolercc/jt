@@ -124,7 +124,7 @@ The text goes to `osascript` as arguments, never pasted into the script.
 | Thing | Where |
 |---|---|
 | Dev checkout | `~/Documents/ChatGPT/building/jt-work` (other local copies are leftovers; see debt) |
-| **Production** | `~/Developer/jt` + `.venv`, run by launchd: `dev.nicole.jt.sync` (hourly), `dev.nicole.jt.daily-stale` (8:30) |
+| **Production** | `~/Developer/jt` + `.venv`, run by launchd: `<prefix>.sync` (hourly), `<prefix>.daily-stale` (8:30); prefix from `JT_LAUNCHD_PREFIX`, default `local.jt` |
 | Data | `~/.jobtrack/jobs.db`; logs `~/.jobtrack/logs/`; panel cache and usage log `~/.jobtrack/` |
 | Config | `~/.jobtrack/jt.env` (OAuth paths, `GMAIL_QUERY`, model, API key), mode 600 |
 | Panel | `~/SwiftBar/jt.5m.py` → symlink into production |

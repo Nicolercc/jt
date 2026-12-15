@@ -12,7 +12,7 @@ REPO="${JT_DEPLOY_REPO:-$HOME/Developer/jt}"
 PY="${JT_PYTHON:-$REPO/.venv/bin/python}"
 BACKUP_DIR="${JT_BACKUP_DIR:-$HOME/jobtrack-backups}"
 LAUNCHCTL="${JT_LAUNCHCTL:-launchctl}"
-LABEL="${JT_LAUNCHD_LABEL:-dev.nicole.jt.sync}"
+LABEL="${JT_LAUNCHD_LABEL:-}"
 LOG="${JT_LOG_DIR:-$HOME/.jobtrack/logs}/jt-sync.jsonl"
 DRY_RUN=0
 [[ "${1:-}" == "--dry-run" ]] && DRY_RUN=1
@@ -29,6 +29,20 @@ incoming="$(git log --oneline HEAD..origin/main)"
 if [[ -z "$incoming" ]]; then
   echo "Already up to date at $(git rev-parse --short HEAD)."
   exit 0
+fi
+
+# Which launchd job runs this checkout? Found by the script it runs, so jobs
+# installed under any prefix (scripts/install-launchd.sh) keep deploying.
+if [[ -z "$LABEL" ]]; then
+  shopt -s nullglob
+  found=()
+  for plist in "$HOME/Library/LaunchAgents"/*.plist; do
+    grep -qF "$REPO/scripts/jt-automation.sh" "$plist" && found+=("$(basename "$plist" .plist)")
+  done
+  shopt -u nullglob
+  (( ${#found[@]} > 0 )) || fail "no launchd job runs $REPO/scripts/jt-automation.sh; install one with scripts/install-launchd.sh --load"
+  (( ${#found[@]} == 1 )) || fail "several launchd jobs run this checkout (${found[*]}); set JT_LAUNCHD_LABEL to the one to use"
+  LABEL="${found[0]}"
 fi
 
 echo "Commits to deploy:"

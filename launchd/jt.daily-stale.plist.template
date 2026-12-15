@@ -4,11 +4,11 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>dev.nicole.jt.sync</string>
+  <string>__LABEL_PREFIX__.daily-stale</string>
 
   <key>ProgramArguments</key>
   <array>
-    <string>__REPO_DIR__/scripts/jt-automation.sh</string>
+    <string>__REPO_DIR__/scripts/jt-daily-stale.sh</string>
   </array>
 
   <key>EnvironmentVariables</key>
@@ -23,18 +23,22 @@
     <string>__JOBTRACK_HOME__/token.json</string>
     <key>GMAIL_LABEL</key>
     <string>jobsearch</string>
+    <key>JT_REVIEW_ALERT_THRESHOLD</key>
+    <string>1</string>
   </dict>
 
-  <key>StartInterval</key>
-  <integer>3600</integer>
-
-  <key>RunAtLoad</key>
-  <true/>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>8</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
 
   <key>StandardOutPath</key>
-  <string>__JOBTRACK_HOME__/logs/dev.nicole.jt.sync.out.log</string>
+  <string>__JOBTRACK_HOME__/logs/__LABEL_PREFIX__.daily-stale.out.log</string>
 
   <key>StandardErrorPath</key>
-  <string>__JOBTRACK_HOME__/logs/dev.nicole.jt.sync.err.log</string>
+  <string>__JOBTRACK_HOME__/logs/__LABEL_PREFIX__.daily-stale.err.log</string>
 </dict>
 </plist>
