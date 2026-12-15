@@ -2,11 +2,44 @@
 
 [![ci](https://github.com/Nicolercc/jt/actions/workflows/ci.yml/badge.svg)](https://github.com/Nicolercc/jt/actions/workflows/ci.yml)
 
+## Quick start: the manual tracker (about 2 minutes, no accounts)
+
+Requires Python 3.11+ and git. This uses a throwaway database and fictional data:
+
+```bash
+git clone https://github.com/Nicolercc/jt.git && cd jt
+python3 -m venv .venv && .venv/bin/pip install .
+export JT_DB="$(mktemp -d)/demo.db"
+.venv/bin/jt add "Northwind Labs" "Product Engineer" --lane swe --on 2026-11-24 --url https://example.com/jobs/123
+.venv/bin/jt log 1 confirmed --on 2026-11-25 --note "Confirmation email received"
+.venv/bin/jt stale
+.venv/bin/jt show 1
+```
+
+`jt stale` lists what needs action today. Ten-plus business days of quiet
+after a confirmation earns a follow-up (output from 2026-12-15; `QUIET`
+counts up from your own dates):
+
+```console
+  #  COMPANY         ROLE              STATUS     QUIET  ACTION     CONTACT
+  -  --------------  ----------------  ---------  -----  ---------  -------
+  1  Northwind Labs  Product Engineer  confirmed  14d    FOLLOW UP  -
+```
+
+To keep real data, `unset JT_DB`. jt then uses `~/.jobtrack/jobs.db`
+(`jt where` prints the path). The manual tracker has **no runtime
+dependencies, no network access and no accounts.** Gmail sync and AI
+classification are optional add-ons, covered
+[below](#optional-gmail-sync-bring-your-own-oauth-credentials).
+`--lane` is a required tag (`swe`, `ops` or `comms`) used for filtering and export.
+
+---
+
 A local-first CLI for tracking job applications, built around an append-only
 event log and a hard boundary between what an LLM may *propose* and what may be
 *committed*.
 
-About 2,800 lines of Python (excluding tests). No server, no web UI, no
+About 4,300 lines of Python (excluding tests). No server, no web UI, no
 hosted anything. The database is one SQLite file on your laptop.
 
 ---
@@ -279,10 +312,30 @@ mismatch requires `--override-company` and an explanation in `--note`.
 The draft command prints a local template for editing and sending yourself.
 Classifier evals report actual writes to their disposable database.
 
-## Gmail Sync
+## Optional: Gmail sync (bring your own OAuth credentials)
 
-Create a Gmail label named `jobsearch`, place OAuth credentials outside the
-repo, then run:
+You don't need this to use jt. Sync reads job-related mail so jt can notice
+confirmations, interviews and rejections for you. jt ships **no** Google
+credentials: each user creates their own OAuth client, and mail goes straight
+from Google to the SQLite file on your machine.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a
+   project, enable the **Gmail API**, and configure the OAuth consent screen
+   (External; add your own address as a test user).
+2. Create an OAuth client ID of type **Desktop app** and download its JSON to
+   `~/.jobtrack/google_oauth_client.json`. Keep it out of any repository.
+3. Install the extra: `.venv/bin/pip install ".[gmail]"`.
+4. **Publish the app** (Audience → Publish app) when you're ready for daily
+   use. In Testing mode Google cancels the sign-in every 7 days and sync stops
+   with `invalid_grant`. A personal, unverified app works after publishing.
+   Google shows a "hasn't verified this app" screen; click Advanced, then
+   continue.
+
+jt asks only for the read-only scope (`gmail.readonly`). It can't send,
+delete or label mail. The token is saved to `GOOGLE_TOKEN_PATH`, on your
+machine only.
+
+Create a Gmail label named `jobsearch`, then run:
 
 ```bash
 export GOOGLE_OAUTH_CLIENT="$HOME/.jobtrack/google_oauth_client.json"
@@ -316,11 +369,34 @@ and does not import messages, update freshness, or advance the watermark.
 
 A search can match mail a filter would not, so review the dry run first.
 
-## Classification
+## Optional: AI classification (sends email text to Anthropic)
 
-Classification sends the selected email subject, sender, date, message ID,
-and up to 2,500 characters of body text to Anthropic. Review the Gmail label
-scope before using it with real mail.
+Off unless you install the `classify` extra and set your own
+`ANTHROPIC_API_KEY`. jt never calls the API on its own key.
+
+**What is sent.** For each synced message `jt-classify` processes, it sends
+one request to the Anthropic API (model `claude-sonnet-5` by default,
+`CLASSIFIER_MODEL` to change it; up to 10 messages per request) containing:
+
+| Sent | Detail |
+|---|---|
+| Gmail message ID | Opaque ID, used to match the answer back |
+| Received date | The date only |
+| Sender | The full `From` header: display name and email address |
+| Subject | Full subject line |
+| Body | The first 2,500 characters of the plain-text body, **unredacted**: signatures, phone numbers, links and quoted replies within that range go too |
+
+**What is not sent:** attachments, the rest of the body, other headers,
+your tracker database (companies, roles, notes, events), your Gmail token or
+OAuth client.
+
+Only messages that sync stored are eligible, so your Gmail search
+(`jobsearch` label, or `GMAIL_QUERY`) decides what can reach Anthropic.
+Run `jt-sync --dry-run` first to see which messages would be stored. Note that
+`jt-classify --dry-run` **does** call the API and send the batch; it only
+skips writing the results to your database. Data sent through the API is handled under Anthropic's
+commercial terms and your account's data-retention settings. Check those
+before you send real mail.
 
 After raw mail lands, classify one batch:
 
