@@ -57,20 +57,22 @@ raw_messages ─────────────► classify.py ──► An
 | Automation | `scripts/jt-automation.sh`, `launchd/` | Hourly: **notify first**, then sync, classify, review health, stale summary |
 | Deploy | `scripts/deploy.sh` | Backup → verify → pull → run the job → check success; refuses a dirty production checkout |
 
-## 4. Data model (schema v8)
+## 4. Data model (schema v9)
 
 | Table | Purpose | Key rules |
 |---|---|---|
-| `applications` | Where you applied | `UNIQUE(company, role, applied_on)`; no status column |
+| `applications` | Where you applied | `UNIQUE(company, role, applied_on)`; no status column; `lane` is any short tag (a-z, 0-9, dashes, ≤ 24; CHECK enforced) |
 | `events` | Status history | **Append-only** (triggers); `gmail_msg_id UNIQUE`; `kind` FK to `event_kinds` |
 | `actions` | Things to do | open / done / snoozed / dismissed; all-day **or** timed (UTC + IANA zone); one per source email (unique partial index); origin manual / review / migrated / email |
 | `review_queue` | Proposals that need you | Reason, proposal JSON, resolution audit fields. Auto-ignored mail is a resolved row with an `auto-ignored` note. |
 | `application_candidates` | Applications found in email | Pending until you add (pick a lane) or say "not mine" |
 | `raw_messages` | Synced email | `processed` flag; bodies stay local |
 | `suggestion_dismissals` | Hidden suggestions | Per application and kind, until a date |
-| `sync_state` | Watermark, freshness, schema version, sent-notification keys | key/value |
+| `sync_state` | Watermark, freshness, schema version, sent-notification keys, `focus_lanes` | key/value |
 
 **Migrations, all inside `write_txn` and each run once:** v1→v2 (append-only events) · v6 (`next_actions` → `actions`) · v7 (`actions.source_gmail_msg_id`, table rebuilt for the CHECK) · v8 (`suggestion_dismissals`) · **self-repair:** an `application_candidates` table of an older, unrelated shape is rebuilt (rows kept in `application_candidates_legacy`).
+
+v9 rebuilds `applications` and `application_candidates` to replace the fixed `lane IN ('swe','ops','comms')` CHECK with a shape rule; ids, rows, indexes and triggers are kept, and a database that used `swe` keeps it as a focus lane.
 
 ## 5. Core flows
 

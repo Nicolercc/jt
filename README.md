@@ -31,7 +31,10 @@ To keep real data, `unset JT_DB`. jt then uses `~/.jobtrack/jobs.db`
 dependencies, no network access and no accounts.** Gmail sync and AI
 classification are optional add-ons, covered
 [below](#optional-gmail-sync-bring-your-own-oauth-credentials).
-`--lane` is a required tag (`swe`, `ops` or `comms`) used for filtering and export.
+`--lane` is a required tag you choose (`swe`, `design`, `pm`...: letters, digits and
+dashes, up to 24) used for filtering and export. `jt lanes` lists yours, and
+`jt lanes --focus swe` makes those applications rank higher in `jt today` and
+`jt priority`.
 
 ---
 
@@ -259,6 +262,7 @@ jt candidates                    # applications found in your email; accept <id>
 jt notify --dry-run              # alerts the hourly job would send (sync trouble, due tasks, new apps)
 jt version                       # which commit and schema this jt is running
 jt rm 4                          # only works while it has zero events
+jt lanes --focus swe             # lanes in use; focus lanes rank higher
 jt export --lane swe --out applications.csv
 jt backup ~/jobtrack-backups      # timestamped; add --no-bodies for cloud folders
 jt verify-backup ~/jobtrack-backups/jobs-2026-08-21T200000.db
