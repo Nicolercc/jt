@@ -93,8 +93,8 @@ For launchd, put the same values in a local env file outside the repo:
 mkdir -p ~/.jobtrack
 chmod 700 ~/.jobtrack
 cat > ~/.jobtrack/jt.env <<'EOF'
-GOOGLE_OAUTH_CLIENT=/Users/nicolerodriguez/.jobtrack/google_oauth_client.json
-GOOGLE_TOKEN_PATH=/Users/nicolerodriguez/.jobtrack/token.json
+GOOGLE_OAUTH_CLIENT=/Users/you/.jobtrack/google_oauth_client.json
+GOOGLE_TOKEN_PATH=/Users/you/.jobtrack/token.json
 ANTHROPIC_API_KEY=...
 CLASSIFIER_MODEL=claude-sonnet-5
 EOF
